@@ -55,6 +55,13 @@ a{color:var(--accent)}
 .kv div{background:var(--panel2);border-radius:10px;padding:9px}
 .kv b{display:block;font-size:19px}
 .kv span{color:var(--muted);font-size:12px}
+.hero{border:2px solid var(--accent);background:linear-gradient(160deg,#18264d,#121a33)}
+.heroDate{font-size:clamp(24px,5vw,38px);font-weight:900;line-height:1.25}
+.heroGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:12px 0}
+.heroGrid div{background:rgba(10,16,36,.55);border-radius:10px;padding:10px}
+.heroGrid b{display:block;font-size:21px}
+.heroGrid span{color:var(--muted);font-size:12px}
+.countdown{font-size:clamp(19px,3.5vw,27px);font-weight:800;color:var(--accent)}
 </style>
 </head>
 <body>
@@ -63,6 +70,17 @@ a{color:var(--accent)}
 <p class="sub">昼間・薄明・夜間のISSについて、位置・推定等級・位相角・太陽との関係から撮影／観望の可否を判定します。過去・未来の任意日時に対応します。</p>
 </header>
 <main>
+<section class="hero" aria-label="次の可能なISSパス">
+<h2>次の可能なISSパス</h2>
+<div id="heroPass"><p class="muted">現在時刻以降の通過を計算中…</p></div>
+</section>
+
+<section aria-label="今後のおすすめISSパス">
+<h2>今後のおすすめISSパス</h2>
+<p class="muted">現在時刻から14日以内で、撮影・観望スコアが高い順です。項目を選ぶと、その通過の最大仰角時刻へジャンプします。</p>
+<div class="passList" id="recommendedList"><p class="muted">計算中…</p></div>
+</section>
+
 <section aria-label="日時と観測地">
 <h2>日時・観測地</h2>
 <div class="controls">
@@ -117,7 +135,7 @@ a{color:var(--accent)}
 
 <section aria-label="AR">
 <h2>AR（カメラ＋方位センサー）</h2>
-<p class="muted">背面カメラ映像の上にISS方向マーカーと方位・仰角ガイドを重ねます。HTTPS環境と、カメラ／モーションセンサーの許可が必要です。方位は端末コンパスの精度に依存します。</p>
+<p class="muted">背面カメラ映像の上に、選択中時刻のISS通過パス全体（軌跡・進行方向・時刻マーカー）、現在のISS位置、太陽、主な明るい星、方位・仰角ガイドを重ねます。HTTPS環境と、カメラ／モーションセンサーの許可が必要です。方位は端末コンパスの精度に依存します。</p>
 <div class="controls">
 <button id="arStart" type="button">ARを開始</button>
 <button id="arStop" type="button" disabled>ARを停止</button>
@@ -264,6 +282,7 @@ async function loadTle(){
     setTle(EMBEDDED_TLE.slice(),"埋め込み（オンライン取得失敗のためフォールバック："+e.message+"）");
   }
   updateAll();
+  refreshFuturePasses();
 }
 function sunPosition(date){
   // 低精度太陽位置（誤差は概ね0.01度オーダー）
@@ -590,7 +609,7 @@ setInterval(()=>{
 $("applyLoc").addEventListener("click",()=>{
   const lat=Number($("lat").value),lon=Number($("lon").value);
   if(!(lat>=-90&&lat<=90&&lon>=-180&&lon<=180)){$("locMsg").textContent="緯度は−90〜90、経度は−180〜180で入力してください。";return;}
-  observer={lat:lat,lon:lon};$("locMsg").textContent="観測地を適用しました："+lat+", "+lon;updateAll();
+  observer={lat:lat,lon:lon};$("locMsg").textContent="観測地を適用しました："+lat+", "+lon;updateAll();refreshFuturePasses();
 });
 $("geoBtn").addEventListener("click",()=>{
   if(!navigator.geolocation){$("locMsg").textContent="この端末・ブラウザは現在地取得に対応していません。手動入力を使ってください。";return;}
@@ -599,7 +618,7 @@ $("geoBtn").addEventListener("click",()=>{
     observer={lat:pos.coords.latitude,lon:pos.coords.longitude};
     $("lat").value=observer.lat.toFixed(5);$("lon").value=observer.lon.toFixed(5);
     $("locMsg").textContent="現在地を取得しました（精度 約"+Math.round(pos.coords.accuracy)+"m）。";
-    updateAll();
+    updateAll();refreshFuturePasses();
   },err=>{$("locMsg").textContent="現在地を取得できませんでした（"+err.message+"）。手動入力を使ってください。";},
   {timeout:10000,maximumAge:60000});
 });
@@ -670,8 +689,113 @@ function renderPasses(){
 }
 $("searchPasses").addEventListener("click",searchPasses);
 $("passSort").addEventListener("change",renderPasses);
+
+// 次の可能なパス／おすすめパス（現在時刻基準）
+let futurePasses=[],heroPass=null,futureSearchToken=0;
+function jumpToPass(p){
+  simTime=new Date(p.peak.date);playing=false;$("playBtn").textContent="▶ 再生";
+  updateAll();window.scrollTo({top:0,behavior:"smooth"});
+}
+function passButton(p){
+  const b=document.createElement("button");b.type="button";b.className="pass";
+  const d=p.peak.date;
+  b.innerHTML="<span class='badge'>"+p.bestScore+"点</span><span><strong>"+
+    d.toLocaleString("ja-JP",{month:"2-digit",day:"2-digit",weekday:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"})+
+    "</strong> 最大仰角 "+fmt(p.peak.el,0)+"°（"+azName(p.peak.az)+"）<small>推定等級（最良）"+
+    (p.bestMag===null?"地球影":fmt(p.bestMag,1)+"等")+"／位相角 "+fmt(p.peak.phase,0)+
+    "°／太陽高度 "+fmt(p.peak.sunAlt,0)+"°／"+p.peak.dayKind+"／"+p.peak.verdict+"</small></span><span>›</span>";
+  b.addEventListener("click",()=>jumpToPass(p));
+  return b;
+}
+function countdownText(target){
+  let sec=Math.round((target.getTime()-Date.now())/1000);
+  if(sec<0)return "最大仰角時刻を過ぎています";
+  const d=Math.floor(sec/86400);sec%=86400;
+  const h=Math.floor(sec/3600);sec%=3600;
+  const m=Math.floor(sec/60),ss=sec%60;
+  return "最大仰角まで あと"+(d?d+"日 ":"")+(h||d?h+"時間 ":"")+m+"分"+ss+"秒";
+}
+function renderFuturePasses(){
+  const hero=$("heroPass"),rec=$("recommendedList");
+  if(!futurePasses.length){
+    hero.innerHTML="<p>今後14日以内に最大仰角10°超の通過が見つかりませんでした。</p>";
+    rec.innerHTML="<p class='muted'>該当する通過がありません。</p>";heroPass=null;return;
+  }
+  const now=Date.now();
+  const upcoming=futurePasses.filter(p=>p.peak.date.getTime()>now)
+    .sort((a,b)=>a.peak.date-b.peak.date);
+  if(!upcoming.length){
+    hero.innerHTML="<p>未来の通過が見つかりませんでした。再計算してください。</p>";
+    rec.innerHTML="";heroPass=null;return;
+  }
+  // 「可能」以上（スコア55以上）を優先。なければ次点として直近の通過を表示。
+  heroPass=upcoming.find(p=>p.bestScore>=55)||upcoming[0];
+  const isPossible=heroPass.bestScore>=55;
+  const d=heroPass.peak.date;
+  hero.innerHTML=
+    (isPossible?"":"<p class='note'>今後14日以内に「○ 可能」以上の通過がないため、次点として直近の通過を表示しています。</p>")+
+    "<div class='heroDate'>"+d.toLocaleString("ja-JP",{year:"numeric",month:"2-digit",day:"2-digit",weekday:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"})+"</div>"+
+    "<div class='countdown' id='heroCountdown'>"+countdownText(d)+"</div>"+
+    "<div class='heroGrid'>"+
+    "<div><span>最大仰角</span><b>"+fmt(heroPass.peak.el,0)+"°</b></div>"+
+    "<div><span>推定等級（最良）</span><b>"+(heroPass.bestMag===null?"地球影":fmt(heroPass.bestMag,1)+" 等")+"</b></div>"+
+    "<div><span>昼夜</span><b>"+heroPass.peak.dayKind+"</b></div>"+
+    "<div><span>スコア／判定</span><b>"+heroPass.bestScore+"点 "+heroPass.peak.verdict+"</b></div>"+
+    "<div><span>方位（最大仰角時）</span><b>"+fmt(heroPass.peak.az,0)+"° "+azName(heroPass.peak.az)+"</b></div>"+
+    "<div><span>位相角</span><b>"+fmt(heroPass.peak.phase,0)+"°</b></div>"+
+    "</div>"+
+    "<button type='button' id='heroJump'>この通過の時刻へジャンプ</button>";
+  $("heroJump").addEventListener("click",()=>jumpToPass(heroPass));
+  const recommended=upcoming.filter(p=>p!==heroPass)
+    .sort((a,b)=>b.bestScore-a.bestScore||a.peak.date-b.peak.date).slice(0,8);
+  rec.innerHTML="";
+  if(!recommended.length)rec.innerHTML="<p class='muted'>ほかのおすすめ通過はありません。</p>";
+  recommended.forEach(p=>rec.appendChild(passButton(p)));
+}
+async function refreshFuturePasses(){
+  if(!satrec)return;
+  const token=++futureSearchToken;
+  const nowMs=Date.now(),end=nowMs+14*86400000,step=60000;
+  let found=[],inPass=false,passStart=nowMs,prevT=nowMs,count=0;
+  for(let t=nowMs;t<=end;t+=step){
+    if(token!==futureSearchToken)return;
+    const inf=computeISS(new Date(t));
+    const above=inf&&inf.el>10;
+    if(above&&!inPass){inPass=true;passStart=prevT;}
+    if(!above&&inPass){inPass=false;found.push(refinePass(passStart,t));}
+    prevT=t;count++;
+    if(count%1500===0)await new Promise(r=>setTimeout(r,0));
+  }
+  if(inPass)found.push(refinePass(passStart,end));
+  if(token!==futureSearchToken)return;
+  futurePasses=found.filter(p=>p.peak.el>10&&p.peak.date.getTime()>nowMs);
+  renderFuturePasses();
+}
+setInterval(()=>{
+  const el=$("heroCountdown");
+  if(el&&heroPass)el.textContent=countdownText(heroPass.peak.date);
+  if(heroPass&&Date.now()-heroPass.peak.date.getTime()>10*60000)refreshFuturePasses();
+},1000);
 // AR
 let arRunning=false,arStream=null,deviceHeading=null,deviceEl=null,arRaf=null;
+let arSceneCache={key:"",path:[],stars:[]};
+function getARScene(){
+  const key=Math.floor(simTime.getTime()/1000)+"|"+observer.lat+"|"+observer.lon;
+  if(arSceneCache.key===key)return arSceneCache;
+  const path=[];
+  for(let dt=-600;dt<=600;dt+=20){
+    const inf=computeISS(new Date(simTime.getTime()+dt*1000));
+    if(inf&&inf.el>-5)path.push({dt:dt,az:inf.az,el:inf.el});
+  }
+  const stars=[];
+  STARS.forEach(s=>{
+    if(s[3]>1.6)return;
+    const ae=raDecToAzEl(s[1]*15*D2R,s[2]*D2R,simTime,observer.lat,observer.lon);
+    if(ae.el>0)stars.push({name:s[0],mag:s[3],az:ae.az,el:ae.el});
+  });
+  arSceneCache={key:key,path:path,stars:stars};
+  return arSceneCache;
+}
 function onOrientation(e){
   if(typeof e.webkitCompassHeading==="number"&&!isNaN(e.webkitCompassHeading)){
     deviceHeading=e.webkitCompassHeading;
@@ -765,13 +889,72 @@ function drawAR(){
     ctx.beginPath();ctx.moveTo(0,horizon.y);ctx.lineTo(W,horizon.y);ctx.stroke();ctx.setLineDash([]);
     ctx.fillStyle="#bfe9ff";ctx.font="16px sans-serif";ctx.fillText("地平線（仰角0°）",12,horizon.y-8);
   }
+  const scene=getARScene();
+  // 主な明るい星
+  scene.stars.forEach(st=>{
+    const sp2=project(st.az,st.el);
+    if(!sp2.inside)return;
+    const r=clamp(4.5-st.mag*1.4,1.6,5);
+    ctx.beginPath();ctx.arc(sp2.x,sp2.y,r,0,2*Math.PI);
+    ctx.fillStyle="rgba(255,255,240,.95)";ctx.fill();
+    ctx.strokeStyle="rgba(0,0,0,.55)";ctx.lineWidth=1;ctx.stroke();
+    if(st.mag<1.1){
+      ctx.fillStyle="#fff";ctx.font="bold 15px sans-serif";
+      ctx.shadowColor="rgba(0,0,0,.8)";ctx.shadowBlur=4;
+      ctx.fillText(st.name,sp2.x+8,sp2.y-6);ctx.shadowBlur=0;
+    }
+  });
   // 太陽マーカー
   if(info.sunAlt>-2){
     const sp=project(info.sunAz,info.sunAlt);
     if(sp.inside){
-      ctx.beginPath();ctx.arc(sp.x,sp.y,26,0,2*Math.PI);ctx.fillStyle="rgba(255,210,0,.85)";ctx.fill();
-      ctx.fillStyle="#5a3a00";ctx.font="bold 18px sans-serif";ctx.fillText("太陽・直視注意",sp.x+32,sp.y+6);
+      ctx.strokeStyle="rgba(255,170,0,.9)";ctx.lineWidth=3;
+      for(let i=0;i<8;i++){const a=i*Math.PI/4;
+        ctx.beginPath();ctx.moveTo(sp.x+32*Math.cos(a),sp.y+32*Math.sin(a));
+        ctx.lineTo(sp.x+46*Math.cos(a),sp.y+46*Math.sin(a));ctx.stroke();}
+      ctx.beginPath();ctx.arc(sp.x,sp.y,26,0,2*Math.PI);ctx.fillStyle="rgba(255,210,0,.9)";ctx.fill();
+      ctx.strokeStyle="#ff9f1a";ctx.stroke();
+      ctx.fillStyle="#fff3b0";ctx.font="bold 18px sans-serif";
+      ctx.shadowColor="rgba(0,0,0,.85)";ctx.shadowBlur=5;
+      ctx.fillText("太陽・直視注意",sp.x+52,sp.y+6);ctx.shadowBlur=0;
     }
+  }
+  // 選択中時刻のISS通過パス全体（±10分）
+  const pathPts=scene.path.map(q=>({dt:q.dt,p:project(q.az,q.el)}));
+  ctx.lineCap="round";ctx.lineJoin="round";
+  for(let i=1;i<pathPts.length;i++){
+    const a=pathPts[i-1],b=pathPts[i];
+    // 画面から大きく外れた区間は描かない（折り返し防止）
+    if(Math.abs(a.p.x-b.p.x)>W*0.6||Math.abs(a.p.y-b.p.y)>H*0.6)continue;
+    if(!a.p.inside&&!b.p.inside)continue;
+    ctx.beginPath();ctx.moveTo(a.p.x,a.p.y);ctx.lineTo(b.p.x,b.p.y);
+    ctx.strokeStyle=a.dt<0?"rgba(140,200,255,.75)":"rgba(255,225,77,.95)";
+    ctx.lineWidth=a.dt<0?4:6;ctx.stroke();
+  }
+  // 時刻マーカー（2分ごと）
+  pathPts.forEach(q=>{
+    if(q.dt%120!==0||!q.p.inside)return;
+    ctx.beginPath();ctx.arc(q.p.x,q.p.y,q.dt===0?7:5,0,2*Math.PI);
+    ctx.fillStyle=q.dt===0?"#ff5252":"#fff";ctx.fill();
+    ctx.strokeStyle="rgba(0,0,0,.6)";ctx.lineWidth=1.5;ctx.stroke();
+    ctx.fillStyle="#fff";ctx.font="bold 14px sans-serif";
+    ctx.shadowColor="rgba(0,0,0,.85)";ctx.shadowBlur=4;
+    ctx.fillText(q.dt===0?"選択時刻":((q.dt>0?"+":"")+(q.dt/60)+"分"),q.p.x+9,q.p.y-8);
+    ctx.shadowBlur=0;
+  });
+  // パス上の進行方向矢印（選択時刻の少し先）
+  const curPt=pathPts.find(q=>q.dt===0);
+  const nextPt=pathPts.find(q=>q.dt===60);
+  if(curPt&&nextPt&&curPt.p.inside){
+    const ang=Math.atan2(nextPt.p.y-curPt.p.y,nextPt.p.x-curPt.p.x);
+    const ax=curPt.p.x+58*Math.cos(ang),ay=curPt.p.y+58*Math.sin(ang);
+    ctx.strokeStyle="#ff5252";ctx.lineWidth=5;
+    ctx.beginPath();ctx.moveTo(curPt.p.x,curPt.p.y);ctx.lineTo(ax,ay);ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(ax+18*Math.cos(ang),ay+18*Math.sin(ang));
+    ctx.lineTo(ax+2*Math.cos(ang-0.5),ay+2*Math.sin(ang-0.5));
+    ctx.lineTo(ax+2*Math.cos(ang+0.5),ay+2*Math.sin(ang+0.5));
+    ctx.closePath();ctx.fillStyle="#ff5252";ctx.fill();
   }
   // ISSマーカー
   const p=project(info.az,info.el);
